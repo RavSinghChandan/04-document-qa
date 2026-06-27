@@ -1,0 +1,284 @@
+<div class="page">
+
+  <!-- Hero search area -->
+  <div class="query-hero">
+    <div class="query-hero__heading">
+      <h1 class="page-title">Query Incident</h1>
+      <p class="page-subtitle">Describe the incident — get the right runbook steps instantly</p>
+    </div>
+
+    <div class="query-search-card">
+      <div class="query-search-card__inner">
+        <!-- Search icon -->
+        <svg class="query-search-card__icon" width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" stroke="var(--color-text-tertiary)" stroke-width="2"/>
+          <path d="M20 20l-3-3" stroke="var(--color-text-tertiary)" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+
+        <textarea
+          id="incident-input"
+          class="query-textarea"
+          rows="2"
+          placeholder="e.g. Kubernetes pods are crashlooping after a deployment…"
+          [(ngModel)]="incident"
+          (keydown.control.enter)="query()"
+        ></textarea>
+      </div>
+
+      <!-- Example chips -->
+      <div class="query-chips">
+        <span class="query-chips__label">Try:</span>
+        @for (ex of examples; track ex) {
+          <button class="example-chip" (click)="useExample(ex)">{{ ex }}</button>
+        }
+      </div>
+
+      <!-- Action row -->
+      <div class="query-actions">
+        <button class="btn btn--primary query-submit" (click)="query()" [disabled]="loading || !incident.trim()">
+          @if (loading) { <span class="spinner" style="width:16px;height:16px;border-width:2px"></span> }
+          {{ loading ? 'Querying…' : 'Find Runbook' }}
+        </button>
+        <span class="query-hint">Ctrl+Enter to submit</span>
+      </div>
+    </div>
+  </div>
+
+  @if (error) { <div class="alert alert--error" style="margin-bottom:16px">{{ error }}</div> }
+
+  @if (result && r) {
+    <!-- Result header -->
+    <div class="result-header">
+      <div class="result-header__left">
+        <h2 style="margin-bottom:6px">{{ r.runbook_title }}</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <span class="badge badge--blue">{{ r.category }}</span>
+          <span class="badge" [ngClass]="severityBadge(r.severity)">{{ r.severity }}</span>
+          <span class="badge" [ngClass]="confidenceBadge(result.match_confidence)">{{ result.match_confidence }} match</span>
+          <span class="badge badge--gray">~{{ r.estimated_duration_minutes }}m</span>
+          @if (panels?.has_conflicts) {
+            <span class="badge badge--red">⚠ {{ panels!.conflict_count }} conflict{{ panels!.conflict_count !== 1 ? 's' : '' }}</span>
+          }
+        </div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn--ghost btn--sm" (click)="viewRunbook()">View full runbook →</button>
+      </div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="tabs">
+      <button class="tab" [class.active]="activeTab==='response'" (click)="activeTab='response'">Triage Summary</button>
+      <button class="tab" [class.active]="activeTab==='steps'" (click)="activeTab='steps'">Steps ({{ r.steps.length }})</button>
+      <button class="tab" [class.active]="activeTab==='graph'" (click)="activeTab='graph'">Execution Graph</button>
+      @if (panels) {
+        <button class="tab tab--panels" [class.active]="activeTab==='panels'" (click)="activeTab='panels'">
+          Multi-Source
+          @if (panels.has_conflicts) { <span class="tab-dot tab-dot--red"></span> }
+        </button>
+      }
+    </div>
+
+    @if (activeTab === 'response') {
+      <div class="card">
+        <div class="card__body">
+          <div class="triage-summary">{{ r.triage_summary }}</div>
+          <div class="source-badge">
+            <span>Commands source: {{ r.commands_source }}</span>
+          </div>
+        </div>
+      </div>
+    }
+
+    @if (activeTab === 'steps') {
+      <div class="card">
+        <div class="card__body">
+          @for (step of r.steps; track step.step_number) {
+            <div class="step-item" [class.step-item--critical]="r.critical_path?.includes(step.step_number)">
+              <div class="step-item__number">{{ step.step_number }}</div>
+              <div class="step-item__body">
+                <div class="step-item__title">
+                  {{ step.title }}
+                  @if (r.critical_path?.includes(step.step_number)) {
+                    <span class="badge badge--red" style="margin-left:8px">Critical</span>
+                  }
+                </div>
+                @if (step.description) { <div class="step-item__desc">{{ step.description }}</div> }
+                @for (cmd of step.commands; track cmd) { <code class="cmd">{{ cmd }}</code> }
+              </div>
+            </div>
+          }
+        </div>
+      </div>
+    }
+
+    @if (activeTab === 'graph') {
+      <div class="grid grid--2">
+        <div class="card">
+          <div class="card__header"><h3>Execution Order</h3></div>
+          <div class="card__body">
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+              @for (n of r.execution_order; track n; let last = $last) {
+                <span class="badge" [class]="r.critical_path?.includes(n) ? 'badge--red' : 'badge--blue'">Step {{ n }}</span>
+                @if (!last) { <span style="color:var(--color-text-tertiary)">→</span> }
+              }
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card__header"><h3>Parallel Groups</h3></div>
+          <div class="card__body">
+            @for (wave of r.parallel_execution_plan; track wave.wave) {
+              <div style="margin-bottom:10px">
+                <div style="font-size:0.75rem;font-weight:600;color:var(--color-text-tertiary);text-transform:uppercase;margin-bottom:6px">
+                  Wave {{ wave.wave }}
+                  @if (wave.can_run_in_parallel) { <span style="color:var(--color-success);font-weight:500;text-transform:none;margin-left:6px">· parallel</span> }
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px">
+                  @for (s of wave.steps; track s.step_number) {
+                    <span class="badge badge--blue" [title]="s.title">Step {{ s.step_number }}</span>
+                  }
+                </div>
+              </div>
+            }
+            @if (!r.parallel_execution_plan.length) {
+              <div style="color:var(--color-text-tertiary);font-size:0.875rem">No parallel groups available.</div>
+            }
+          </div>
+        </div>
+      </div>
+    }
+
+    @if (activeTab === 'panels' && panels) {
+      <!-- Multi-Source Panel Layout -->
+
+      <!-- Conflict banner -->
+      @if (panels.has_conflicts) {
+        <div class="conflict-banner">
+          <span class="conflict-banner__icon">⚠</span>
+          <div>
+            <strong>{{ panels.conflict_count }} conflict{{ panels.conflict_count !== 1 ? 's' : '' }} detected</strong> between internal and official runbooks.
+            Review before executing — follow internal steps for infrastructure-specific values.
+          </div>
+        </div>
+      }
+
+      <!-- Priority guide -->
+      <div class="priority-guide">
+        <span class="priority-guide__label">Resolution order:</span>
+        <span class="priority-guide__step priority-guide__step--green">① Internal</span>
+        <span class="priority-guide__arrow">→</span>
+        <span class="priority-guide__step priority-guide__step--blue">② Official Docs</span>
+        <span class="priority-guide__arrow">→</span>
+        <span class="priority-guide__step priority-guide__step--purple">③ Combined</span>
+      </div>
+
+      <!-- Panel tabs — Priority 1 Internal, Priority 2 Official, Priority 3 Combined -->
+      <div class="panel-tabs">
+        <button class="panel-tab panel-tab--green" [class.active]="activePanelTab==='internal'" (click)="activePanelTab='internal'">
+          <span class="panel-tab__dot panel-tab__dot--green"></span>
+          <span class="panel-tab__name">Internal</span>
+          <span class="panel-tab__count">{{ panels.internal.total_steps }} steps</span>
+          <span class="panel-tab__priority panel-tab__priority--green">P1 · Try first</span>
+        </button>
+        <button class="panel-tab panel-tab--blue" [class.active]="activePanelTab==='official'" (click)="activePanelTab='official'">
+          <span class="panel-tab__dot panel-tab__dot--blue"></span>
+          <span class="panel-tab__name">Official Docs</span>
+          <span class="panel-tab__count">{{ panels.official.total_steps }} steps</span>
+          <span class="panel-tab__priority panel-tab__priority--blue">P2 · If P1 fails</span>
+        </button>
+        <button class="panel-tab panel-tab--purple" [class.active]="activePanelTab==='combined'" (click)="activePanelTab='combined'">
+          <span class="panel-tab__dot panel-tab__dot--purple"></span>
+          <span class="panel-tab__name">Combined</span>
+          <span class="panel-tab__count">{{ panels.combined.total_steps }} steps</span>
+          <span class="panel-tab__priority panel-tab__priority--purple">P3 · Both agree</span>
+        </button>
+      </div>
+
+      @if (activePanel) {
+        <!-- Panel header -->
+        <div class="panel-card" [attr.data-color]="activePanel.color">
+          <div class="panel-card__header" [class]="'panel-header--' + activePanel.color">
+            <div class="panel-card__meta">
+              <span class="panel-priority-badge" [class]="'priority-badge--' + activePanel.color">
+                Priority {{ activePanel.priority }}
+              </span>
+              <span class="panel-source-badge" [class]="'source-badge--' + activePanel.color">{{ activePanel.label }}</span>
+              <span class="panel-source-name">{{ activePanel.source_name }}</span>
+              @if (activePanel.source_url) {
+                <a [href]="activePanel.source_url" target="_blank" class="panel-source-link">↗ Source</a>
+              }
+            </div>
+            <div class="panel-recommendation" [class]="'recommendation--' + activePanel.color">
+              {{ activePanel.recommendation }}
+            </div>
+          </div>
+
+          <div class="panel-card__body">
+            @if (activePanel.steps.length === 0) {
+              <div class="empty-panel">No steps available for this source.</div>
+            } @else {
+              @for (step of activePanel.steps; track step.step_number) {
+                <div class="panel-step" [class]="'panel-step--' + activePanel.color">
+                  <div class="panel-step__num" [class]="'step-num--' + activePanel.color">{{ step.step_number }}</div>
+                  <div class="panel-step__body">
+                    <div class="panel-step__title">
+                      {{ step.title }}
+                      @if (step.is_optional) { <span class="badge badge--gray" style="margin-left:6px;font-size:0.65rem">optional</span> }
+                      @if (step['agreed_with_official']) { <span class="badge badge--purple" style="margin-left:6px;font-size:0.65rem">✓ both sources</span> }
+                    </div>
+                    @if (step.description) { <div class="panel-step__desc">{{ step.description }}</div> }
+                    @for (cmd of step.commands; track cmd) {
+                      <code class="cmd cmd--panel">{{ cmd }}</code>
+                    }
+                    @if (step.expected_output) {
+                      <div class="panel-step__expected">Expected: {{ step.expected_output }}</div>
+                    }
+                  </div>
+                </div>
+              }
+            }
+
+            @if (activePanel.rollback_steps.length > 0) {
+              <div class="rollback-section">
+                <div class="rollback-section__title">Rollback Steps</div>
+                @for (step of activePanel.rollback_steps; track step.step_number) {
+                  <div class="panel-step panel-step--rollback">
+                    <div class="panel-step__num step-num--gray">{{ step.step_number }}</div>
+                    <div class="panel-step__body">
+                      <div class="panel-step__title">{{ step.title }}</div>
+                      @for (cmd of step.commands; track cmd) { <code class="cmd">{{ cmd }}</code> }
+                    </div>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- Conflicts section -->
+      @if (panels.has_conflicts) {
+        <div class="card" style="margin-top:16px">
+          <div class="card__header">
+            <h3>Conflicts Between Internal &amp; Official</h3>
+          </div>
+          <div class="card__body">
+            @for (conflict of panels.conflicts; track $index) {
+              <div class="conflict-item" [ngClass]="conflictSeverityClass(conflict.severity)">
+                <div class="conflict-item__header">
+                  <span class="conflict-type-badge">{{ conflict.conflict_type }}</span>
+                  <span class="conflict-severity" [class]="'severity--' + conflict.severity.toLowerCase()">{{ conflict.severity }}</span>
+                </div>
+                <div class="conflict-item__desc">{{ conflict.description }}</div>
+                <div class="conflict-item__rec">
+                  <strong>Recommendation:</strong> {{ conflict.recommendation }}
+                </div>
+              </div>
+            }
+          </div>
+        </div>
+      }
+    }
+  }
+</div>
